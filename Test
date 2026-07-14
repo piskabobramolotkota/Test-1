@@ -1,0 +1,633 @@
+local players = game:GetService("Players")
+local TS = game:GetService("TweenService")
+local workspace = game:GetService("Workspace")
+local runService = game:GetService("RunService")
+local lighting = game:GetService("Lighting")
+local userInput = game:GetService("UserInputService")
+local vim = game:GetService("VirtualInputManager")
+local replicatedStorage = game:GetService("ReplicatedStorage")
+
+-- local player
+local player = players.LocalPlayer
+local character = player.Character or player.CharacterAdded:Wait()
+local humanoid = character:WaitForChild("Humanoid")
+local HRP = character:WaitForChild("HumanoidRootPart")
+
+-- flags --
+local tweening = false
+local autoFarmEnabled = false
+local autoClickerEnabled = false
+local autoCollectEnabled = false
+local noClipEnabled = false
+local flyEnabled = false
+local speedEnabled = false
+local boatSpeedEnabled = false
+local espEnabled = false
+local aimbotEnabled = false
+local infiniteJumpEnabled = false
+local antiAFKEnabled = true
+local godModeEnabled = false
+local showBuildPreview = true
+local rescaleClick = false
+local ignoreAnchored = true
+
+-- auto farm values --
+local currentStage = 1
+local farmDelay = 2
+
+-- esp storage
+local espObjects = {}
+
+-- fly variables
+local flySpeed = 50
+local flyBodyVelocity = nil
+local flyConnection = nil
+local flyDirection = {f=0, b=0, l=0, r=0, u=0, d=0}
+
+-- speed variables
+local originalWalkSpeed = 16
+local currentSpeed = 50
+local currentBoatSpeed = 100
+local boatSpeedConnection = nil
+
+-- image build variables
+local imageBuildInProgress = false
+local selectedBlockForBuild = "WoodBlock"
+local selectedVehicleBlock = "IronBlock"
+local currentBuildPosition = nil
+local buildPreviewParts = {}
+local pastePercent = 0
+local isPasting = false
+local buildNotification = nil
+local clipboard = nil
+local selectedBase = nil
+local playerToBring = nil
+
+--paths
+local blockData = player:WaitForChild("Data")
+local blocksFolder = workspace:WaitForChild("Blocks")
+local usedList = {}
+
+-- rayfield --
+local Rayfield = loadstring(game:HttpGet('https://sirius.menu/rayfield'))()
+local Window = Rayfield:CreateWindow({
+    Name = "BABFT | Ultimate Edition",
+    Icon = 0,
+    LoadingTitle = "Ultimate BABFT Script",
+    LoadingSubtitle = "3D Sphere Builder + Realistic Vehicles",
+    Theme = "Default",
+    ToggleUIKeybind = "G",
+    DisableRayfieldPrompts = false,
+    DisableBuildWarnings = false,
+    ConfigurationSaving = {
+        Enabled = true,
+        FolderName = "BABFT",
+        FileName = "Ultimate Config"
+    },
+})
+
+-- All Blocks List --
+local allBlocks = {
+    "WoodBlock", "StoneBlock", "GoldBlock", "DiamondBlock", "IronBlock",
+    "SteelBlock", "TitaniumBlock", "CopperBlock", "BronzeBlock", "SilverBlock",
+    "PlatinumBlock", "RedBlock", "BlueBlock", "GreenBlock", "YellowBlock",
+    "PurpleBlock", "OrangeBlock", "PinkBlock", "CyanBlock", "WhiteBlock", "BlackBlock"
+}
+
+-- Color to Block Mapping --
+local function getBlockFromColor(r, g, b)
+    local colors = {
+        {r=255,g=0,b=0, block="RedBlock"},
+        {r=0,g=0,b=255, block="BlueBlock"},
+        {r=0,g=255,b=0, block="GreenBlock"},
+        {r=255,g=255,b=0, block="YellowBlock"},
+        {r=255,g=165,b=0, block="OrangeBlock"},
+        {r=255,g=192,b=203, block="PinkBlock"},
+        {r=128,g=0,b=128, block="PurpleBlock"},
+        {r=0,g=255,b=255, block="CyanBlock"},
+        {r=255,g=255,b=255, block="WhiteBlock"},
+        {r=0,g=0,b=0, block="BlackBlock"},
+        {r=139,g=69,b=19, block="WoodBlock"},
+        {r=128,g=128,b=128, block="StoneBlock"},
+        {r=255,g=215,b=0, block="GoldBlock"},
+        {r=192,g=192,b=192, block="IronBlock"},
+        {r=176,g=196,b=222, block="SteelBlock"},
+        {r=135,g=206,b=235, block="TitaniumBlock"},
+    }
+    
+    local bestMatch = "WoodBlock"
+    local smallestDiff = math.huge
+    
+    for _, color in pairs(colors) do
+        local diff = math.abs(color.r - r) + math.abs(color.g - g) + math.abs(color.b - b)
+        if diff < smallestDiff then
+            smallestDiff = diff
+            bestMatch = color.block
+        end
+    end
+    
+    return bestMatch
+end
+
+-- Helper Functions --
+local function getBlockID(name)
+    local block = blockData:FindFirstChild(name)
+    return block and block.Value or 9
+end
+
+local function getPlayerZone(playerInstance)
+    local teamColor = playerInstance.TeamColor
+    for _, v in pairs(workspace:GetChildren()) do
+        if v:FindFirstChild("TeamColor") and v.TeamColor.Value then
+            if v.TeamColor.Value == teamColor then
+                return v
+            end
+        end
+    end
+    return nil
+end
+
+local function placeBlock(name, pos, relativeTo, Anchored)
+    local tool
+    if character:FindFirstChild("BuildingTool") then
+        tool = character["BuildingTool"]
+    else
+        local backpackTool = player.Backpack:FindFirstChild("BuildingTool")
+        if backpackTool then
+            humanoid:EquipTool(backpackTool)
+            task.wait()
+            tool = character.BuildingTool
+        else
+            return
+        end
+    end
+    if not relativeTo then relativeTo = getPlayerZone(player) end
+    
+    local args = {
+        name,
+        getBlockID(name),
+        relativeTo,
+        relativeTo and relativeTo.CFrame:ToObjectSpace(pos) or CFrame.new(),
+        ignoreAnchored and true or Anchored,
+        pos,
+        false,
+    }
+    task.spawn(function()
+        pcall(function()
+            tool.RF:InvokeServer(unpack(args))
+        end)
+    end)
+end
+
+local function placeBlockAtPosition(name, position)
+    local tool
+    if character:FindFirstChild("BuildingTool") then
+        tool = character["BuildingTool"]
+    else
+        local backpackTool = player.Backpack:FindFirstChild("BuildingTool")
+        if backpackTool then
+            humanoid:EquipTool(backpackTool)
+            task.wait()
+            tool = character.BuildingTool
+        else
+            return false
+        end
+    end
+    
+    local relativeTo = getPlayerZone(player)
+    local args = {
+        name,
+        getBlockID(name),
+        relativeTo,
+        relativeTo and relativeTo.CFrame:ToObjectSpace(CFrame.new(position)) or CFrame.new(),
+        ignoreAnchored and true or false,
+        CFrame.new(position),
+        false,
+    }
+    
+    local success = false
+    task.spawn(function()
+        pcall(function()
+            tool.RF:InvokeServer(unpack(args))
+            success = true
+        end)
+    end)
+    task.wait(0.1)
+    return success
+end
+
+local function rescaleBlock(block, newPos, newSize)
+    if not block then return end
+    local tool
+    if character:FindFirstChild("ScalingTool") then
+        tool = character["ScalingTool"]
+    else
+        local backpackTool = player.Backpack:FindFirstChild("ScalingTool")
+        if backpackTool then
+            humanoid:EquipTool(backpackTool)
+            task.wait()
+            tool = character.ScalingTool
+        else
+            return
+        end
+    end
+
+    local args = {block, newSize, newPos}
+    task.spawn(function()
+        pcall(function()
+            tool.RF:InvokeServer(unpack(args))
+        end)
+    end)
+end
+
+local function paintBlock(block, color)
+    if not block or not block:FindFirstChild("PPart") then return end
+    
+    local tool
+    if character:FindFirstChild("PaintingTool") then
+        tool = character["PaintingTool"]
+    else
+        local backpackTool = player.Backpack:FindFirstChild("PaintingTool")
+        if backpackTool then
+            humanoid:EquipTool(backpackTool)
+            task.wait()
+            tool = character.PaintingTool
+        else
+            return
+        end
+    end
+    
+    local args = {{block, color}}
+    task.spawn(function()
+        pcall(function()
+            tool.RF:InvokeServer(args)
+        end)
+    end)
+end
+
+local function setTransparency(transparencyWanted, block)
+    if not block or not block.PPart then return end
+    
+    local calls = transparencyWanted / 0.25
+    local tool
+    if character:FindFirstChild("PropertiesTool") then
+        tool = character["PropertiesTool"]
+    else
+        local backpackTool = player.Backpack:FindFirstChild("PropertiesTool")
+        if backpackTool then
+            humanoid:EquipTool(backpackTool)
+            task.wait()
+            tool = character.PropertiesTool
+        else
+            return
+        end
+    end
+
+    local args = {"Transparency", {block}}
+    
+    task.spawn(function()
+        for i = 1, calls do
+            pcall(function()
+                tool.SetPropertieRF:InvokeServer(unpack(args))
+            end)
+            task.wait()
+        end
+    end)
+end
+
+local function getJoint(model)
+    for _, v in pairs(model.PPart:GetChildren()) do
+        if v:IsA("Snap") or v:IsA("Weld") then
+            if v.Part1 and not (v.Part1.Parent == model) then
+                return v.Part1
+            end
+        end
+    end
+    return getPlayerZone(player)
+end
+
+local function getNewBlockPos(hisBase, block, myBase)
+    if not block or not block:FindFirstChild("PPart") then
+        return CFrame.new()
+    end
+    if not hisBase or not myBase then
+        return block.PPart.CFrame
+    end
+    local offset = hisBase.CFrame:ToObjectSpace(block.PPart.CFrame)
+    return myBase.CFrame * offset
+end
+
+local function getPlayerBase()
+    for _, child in pairs(blocksFolder:GetChildren()) do
+        if child.Name == player.Name then
+            return child
+        end
+    end
+    return nil
+end
+
+local function copyBuild(blocks)
+    local t = {}
+    local myBase = getPlayerZone(player)
+    local hisBase = getPlayerZone(players:FindFirstChild(blocks.Name))
+    if not hisBase then return t end
+    
+    usedList = {}
+    
+    for _, block in ipairs(blocks:GetChildren()) do
+        if block:FindFirstChild("PPart") then
+            local blockID = getBlockID(block.Name)
+            if not (blockID == 0 or (usedList[block.Name] or 0) >= blockID) then
+                local relative = getJoint(block)
+                relative = (relative == hisBase) and myBase or relative
+                usedList[block.Name] = (usedList[block.Name] or 0) + 1
+                
+                table.insert(t, {
+                    Name = block.Name,
+                    Pos = getNewBlockPos(hisBase, block, myBase),
+                    Relative = getPlayerZone(player),
+                    Transparency = block.PPart.Transparency,
+                    Anchored = block.PPart.Anchored,
+                    Size = block.PPart.Size,
+                    Color = block.PPart.Color
+                })
+            end
+        end
+    end
+    return t
+end
+
+local function getBlock(expected, createdList)
+    local best = nil
+    local bestDist = math.huge
+    for _, b in ipairs(createdList) do
+        if b and b:FindFirstChild("PPart") and b.Name == expected.Name then
+            local dist = (b.PPart.Position - expected.Pos.Position).Magnitude
+            if dist < bestDist then
+                bestDist = dist
+                best = b
+            end
+        end
+    end
+    return best
+end
+
+local function pasteBuild(t, folder)
+    if isPasting then
+        Rayfield:Notify({Title = "Already Pasting", Content = "Wait for current paste to finish", Duration = 3})
+        return
+    end
+    
+    isPasting = true
+    pastePercent = 0
+    local lastPlaced = tick()
+    local tCount = #t
+    
+    buildNotification = Rayfield:Notify({
+        Title = "Build In Progress",
+        Content = "Placing " .. tCount .. " blocks... 0%",
+        Duration = math.huge
+    })
+    
+    local c = folder.ChildAdded:Connect(function()
+        lastPlaced = tick()
+    end)
+    
+    for i, v in ipairs(t) do
+        placeBlock(v.Name, v.Pos, v.Relative, v.Anchored)
+        pastePercent = (i / tCount) * 50
+        if buildNotification and buildNotification.Update then
+            pcall(function()
+                buildNotification:Update({
+                    Title = "Build In Progress",
+                    Content = "Placing blocks... " .. math.floor(pastePercent) .. "%"
+                })
+            end)
+        end
+        if i % 20 == 0 then
+            task.wait(0.05)
+        end
+    end
+    
+    repeat
+        task.wait(0.1)
+    until tick() - lastPlaced > 5
+    
+    local playerBaseList = folder:GetChildren()
+    
+    for i, v in ipairs(t) do
+        local b = getBlock(v, playerBaseList)
+        if b then
+            pcall(function()
+                rescaleBlock(b, v.Pos, v.Size)
+                paintBlock(b, v.Color)
+                setTransparency(v.Transparency, b)
+            end)
+        end
+        pastePercent = 50 + (i / tCount) * 50
+        if buildNotification and buildNotification.Update then
+            pcall(function()
+                buildNotification:Update({
+                    Title = "Build In Progress",
+                    Content = "Painting & scaling... " .. math.floor(pastePercent) .. "%"
+                })
+            end)
+        end
+        if i % 20 == 0 then
+            task.wait(0.05)
+        end
+    end
+    
+    c:Disconnect()
+    pastePercent = 0
+    isPasting = false
+    
+    if buildNotification and buildNotification.Dismiss then
+        pcall(function()
+            buildNotification:Dismiss()
+        end)
+    end
+    
+    Rayfield:Notify({
+        Title = "Build Complete!",
+        Content = "Successfully built " .. tCount .. " blocks!",
+        Duration = 2
+    })
+end
+
+local function getPlayers()
+    local playersList = {}
+    for _, p in pairs(players:GetPlayers()) do
+        table.insert(playersList, p.DisplayName)
+    end
+    return playersList
+end
+
+local function getRealName(displayName)
+    for _, p in pairs(players:GetPlayers()) do
+        if p.DisplayName == displayName then return p.Name end
+    end
+    return nil
+end
+
+local function bringPlayer(targetPlayer, firstSeat, secondSeat)
+    local originalPos = character:GetPivot()
+    local targetChar = targetPlayer.Character
+    if not targetChar then
+        Rayfield:Notify({Title = "Error", Content = "Target player has no character", Duration = 3})
+        return
+    end
+    
+    local offset = firstSeat.CFrame:Inverse() * secondSeat.CFrame
+    local torso = targetChar:FindFirstChild("LowerTorso") or targetChar:FindFirstChild("Torso")
+    
+    if torso then
+        local newPivot = torso.CFrame * offset:Inverse()
+        firstSeat:PivotTo(newPivot + Vector3.new(math.random(-1,1), math.random(-1,1), math.random(-1,1)))
+        task.wait(0.5)
+    end
+    
+    firstSeat:PivotTo(originalPos)
+    Rayfield:Notify({Title = "Success", Content = "Player brought to seat!", Duration = 3})
+end
+
+local function getCar()
+    return humanoid.SeatPart and humanoid.SeatPart.Parent or nil
+end
+
+-- Create Build Preview --
+local function createBuildPreview(position, width, height, blockSize)
+    for _, preview in pairs(buildPreviewParts) do
+        if preview and preview.Parent then
+            preview:Destroy()
+        end
+    end
+    buildPreviewParts = {}
+    
+    if not showBuildPreview then return end
+    
+    for x = 0, width - 1 do
+        for y = 0, height - 1 do
+            local previewPart = Instance.new("Part")
+            previewPart.Size = Vector3.new(blockSize, blockSize, blockSize)
+            previewPart.Position = position.Position + Vector3.new(x * blockSize, y * blockSize, 0)
+            previewPart.Anchored = true
+            previewPart.CanCollide = false
+            previewPart.Transparency = 0.6
+            previewPart.Color = Color3.fromRGB(0, 255, 255)
+            previewPart.Material = Enum.Material.Neon
+            previewPart.Parent = workspace
+            table.insert(buildPreviewParts, previewPart)
+        end
+    end
+end
+
+-- 3D SPHERE/BALL PREVIEW --
+local function createSpherePreview(center, radius, blockSize)
+    for _, preview in pairs(buildPreviewParts) do
+        if preview and preview.Parent then
+            preview:Destroy()
+        end
+    end
+    buildPreviewParts = {}
+    
+    if not showBuildPreview then return end
+    
+    local radiusBlocks = math.floor(radius / blockSize)
+    local previewCount = 0
+    
+    -- Create a wireframe sphere preview
+    for theta = 0, math.pi, math.pi / 20 do
+        for phi = 0, 2 * math.pi, math.pi / 20 do
+            local x = radius * math.sin(theta) * math.cos(phi)
+            local y = radius * math.cos(theta)
+            local z = radius * math.sin(theta) * math.sin(phi)
+            
+            local previewPart = Instance.new("Part")
+            previewPart.Size = Vector3.new(blockSize * 0.8, blockSize * 0.8, blockSize * 0.8)
+            previewPart.Position = center.Position + Vector3.new(x, y, z)
+            previewPart.Anchored = true
+            previewPart.CanCollide = false
+            previewPart.Transparency = 0.5
+            previewPart.Color = Color3.fromRGB(255, 100, 0)
+            previewPart.Material = Enum.Material.Neon
+            previewPart.Parent = workspace
+            table.insert(buildPreviewParts, previewPart)
+            previewCount = previewCount + 1
+            
+            if previewCount % 100 == 0 then
+                task.wait()
+            end
+        end
+    end
+end
+
+local function clearBuildPreview()
+    for _, preview in pairs(buildPreviewParts) do
+        if preview and preview.Parent then
+            preview:Destroy()
+        end
+    end
+    buildPreviewParts = {}
+end
+
+-- 3D SPHERE/BALL BUILDER --
+local function build3DSphere(center, radius, blockSize, blockType, hollow, thickness)
+    if imageBuildInProgress then
+        Rayfield:Notify({Title = "Busy", Content = "A build is already in progress!", Duration = 2})
+        return
+    end
+    
+    imageBuildInProgress = true
+    local notification = Rayfield:Notify({
+        Title = "Building 3D Sphere",
+        Content = "Calculating sphere points...",
+        Duration = math.huge
+    })
+    
+    task.spawn(function()
+        local blocksPlaced = 0
+        local centerPos = center.Position
+        local radiusBlocks = radius / blockSize
+        local totalVolume = (4/3) * math.pi * (radiusBlocks ^ 3)
+        local estimatedBlocks = math.floor(totalVolume)
+        
+        if notification and notification.Update then
+            notification:Update({
+                Title = "Building 3D Sphere",
+                Content = string.format("Radius: %.1f blocks, Estimated blocks: %d", radiusBlocks, estimatedBlocks)
+            })
+        end
+        
+        -- Use sphere equation: x² + y² + z² ≤ r²
+        for x = -radiusBlocks, radiusBlocks do
+            for y = -radiusBlocks, radiusBlocks do
+                for z = -radiusBlocks, radiusBlocks do
+                    local dist = math.sqrt(x^2 + y^2 + z^2)
+                    
+                    local shouldPlace = false
+                    
+                    if hollow then
+                        -- Hollow sphere: only place blocks within thickness range
+                        local innerRadius = radiusBlocks - thickness
+                        if dist <= radiusBlocks and dist >= innerRadius then
+                            shouldPlace = true
+                        end
+                    else
+                        -- Solid sphere: place all blocks within radius
+                        if dist <= radiusBlocks then
+                            shouldPlace = true
+                        end
+                    end
+                    
+                    if shouldPlace then
+                        local blockPos = centerPos + Vector3.new(x * blockSize, y * blockSize, z * blockSize)
+                        placeBlockAtPosition(blockType, blockPos)
+                        blocksPlaced = blocksPlaced + 1
+                        
+                        if notification and notification.Update then
+                            local percent = (blocksPlaced / estimatedBlocks) * 100
+                            notification:Update({
+                                Title = "Building 3D Sphere",
+                                Content = string.format("Building sphere: %.1f%% (%d blocks)", percent, blocksPlaced)
+                            })
